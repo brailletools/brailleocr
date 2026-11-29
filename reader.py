@@ -18,8 +18,11 @@ Detection goes through a temporary JPEG, exactly as the original did, so the JS 
 fixtures stay comparable. (A JPEG round trip loses about 1% of detections compared with
 passing pixels directly; RESEARCH.md Experiments 2 and 3.)
 """
+import os
 import statistics
 import tempfile
+
+import PIL.Image
 
 from dot_pattern_utils import MIN_NATIVE_TILE, TARGET_CELL_PX, TILE_SIZE, make_tile_boxes
 
@@ -32,6 +35,7 @@ TILE_EDGE_MARGIN_FRAC = 0.05     # a cell touching the crop edge of a tile is on
                                  # seen (falsely narrow): drop it and rely on the
                                  # overlapping neighbour tile
 CLASSIFIER_CROP_PAD = 0.10       # must match extract_crops.PADDING
+PAD_GREY = (114, 114, 114)       # the detector letterbox's fill colour
 
 # Braille dot layout:  dot1 dot4 / dot2 dot5 / dot3 dot6
 
@@ -50,15 +54,10 @@ def yolo_class_to_bits6(model, cls):
 
 def run_detection(img, model, max_det):
     """Detect at LOW_CONF. Returns dicts with cx, cy, h, w, char, bits, conf, rescued."""
-    import os
     fd, tmp_path = tempfile.mkstemp(suffix='.jpg')
     os.close(fd)
     try:
         img.save(tmp_path, quality=92)
-        results = model(tmp_path, verbose=False, max_det=max_det, conf=LOW_CONF, iou=NMS_IOU)
-    finally:
-        os.unlink(tmp_path)
-    try:
         results = model(tmp_path, verbose=False, max_det=max_det, conf=LOW_CONF, iou=NMS_IOU)
     finally:
         os.unlink(tmp_path)
@@ -102,11 +101,34 @@ def _dedupe_cells(cells, iou_threshold=TILE_DEDUPE_IOU):
     return kept
 
 
+def _detect_small_image(img, model, max_det, native_tile_size):
+    """An image smaller than the tile size it was asked to be read at. The detector's
+    letterbox would blow it up to fill 640, so its cells would arrive far larger than the
+    detector learned. Scaling it by 640 / native_tile_size onto a 640 canvas gives the
+    density a full tile would have. Mirrors js/src/tiling.js detectSmallImage()."""
+    scale = TILE_SIZE / native_tile_size
+    w, h = (max(1, min(TILE_SIZE, int(side * scale + 0.5))) for side in img.size)
+    canvas = PIL.Image.new('RGB', (TILE_SIZE, TILE_SIZE), PAD_GREY)
+    # Pillow averages over the source pixels when shrinking, so this does not alias; it is
+    # not bit-identical to the JavaScript resize.
+    canvas.paste(img.convert('RGB').resize((w, h), PIL.Image.Resampling.BILINEAR), (0, 0))
+    cells = run_detection(canvas, model, max_det)
+    sx, sy = w / img.width, h / img.height   # the real scale, after rounding
+    for c in cells:
+        c['cx'] /= sx
+        c['w'] /= sx
+        c['cy'] /= sy
+        c['h'] /= sy
+    return cells
+
+
 def run_detection_tiled(img, model, max_det, native_tile_size):
     """Detect on overlapping native_tile_size tiles (a single call when the image fits
     in one). See dot_pattern_utils for why the tile size is chosen the way it is."""
     boxes = make_tile_boxes(img.width, img.height, native_tile_size)
     if len(boxes) == 1:
+        if native_tile_size > max(img.size):
+            return _detect_small_image(img, model, max_det, native_tile_size)
         return run_detection(img, model, max_det)
 
     margin = native_tile_size * TILE_EDGE_MARGIN_FRAC
