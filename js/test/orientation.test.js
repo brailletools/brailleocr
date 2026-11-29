@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { readPage, rotateImage } from '../src/orientation.js';
+import { invertImage, mirrorImage, readPage, rotateImage } from '../src/orientation.js';
 
 /** 3x2 image whose red channel numbers the pixels 0..5, row by row. */
 const numbered = () => {
@@ -29,26 +29,55 @@ const page640 = () => {
 /** Fakes standing in for the ONNX models, recording what they were shown. */
 function fakes() {
 	const seen = [];
+	const classified = [];
 	const detector = {
 		async detect(rgb, w, h) {
 			seen.push([w, h, rgb[0]]);
 			return [{ cx: 1, cy: 1, w: 30, h: 46, conf: 0.9 }];
 		}
 	};
-	const classifier = { classify: async (rgb, w, h, boxes) => boxes.map(() => '100000') };
-	return { detector, classifier, seen };
+	const classifier = {
+		classify: async (rgb, w, h, boxes) => {
+			classified.push(rgb[0]);
+			return boxes.map(() => '100000');
+		}
+	};
+	return { detector, classifier, seen, classified };
 }
 
-test('readPage reads a photo as taken, in one pass, unless told to turn it', async () => {
+test('mirrorImage swaps left and right, invertImage light and dark', () => {
+	assert.deepEqual(reds(mirrorImage(numbered())), [2, 1, 0, 5, 4, 3]);
+	assert.deepEqual(reds(invertImage(numbered())), [255, 254, 253, 252, 251, 250]);
+});
+
+test('readPage reads a photo as taken, in one pass, unless told otherwise', async () => {
 	const { detector, classifier, seen } = fakes();
 	const stages = [];
 	const page = await readPage(detector, classifier, page640(), {
 		onStage: (s) => stages.push(s)
 	});
-	assert.equal(page.rotation, 0);
+	assert.deepEqual([page.rotation, page.side, page.light], [0, 'front', 'top']);
 	assert.deepEqual(seen, [[640, 320, 0]]);
 	assert.deepEqual(stages, ['detecting', 'classifying']);
 	assert.equal(page.cells[0].bits, '100000');
+});
+
+test('side and light decide what the models are shown', async () => {
+	const image = page640(); // top left is 0
+	image.rgb[639 * 3] = 9; // the top-right pixel, which mirroring puts top left
+	const expected = [
+		['front', 'top', 0], // as it is
+		['front', 'bottom', 255], // inverted
+		['back', 'top', 246], // mirrored and inverted
+		['back', 'bottom', 9] // mirrored
+	];
+	for (const [side, light, first] of expected) {
+		const { detector, classifier, seen, classified } = fakes();
+		const page = await readPage(detector, classifier, image, { side, light });
+		assert.deepEqual([page.side, page.light], [side, light]);
+		assert.deepEqual(seen, [[640, 320, first]], `${side}, light from the ${light}`);
+		assert.deepEqual(classified, [first]);
+	}
 });
 
 test('readPage applies the turn it is given', async () => {
@@ -58,10 +87,10 @@ test('readPage applies the turn it is given', async () => {
 	assert.deepEqual(seen, [[320, 640, 7]]);
 });
 
-test('readPage rejects a turn it cannot make, including the retired "auto"', async () => {
+test('readPage rejects a turn, side or light it does not know', async () => {
 	const { detector, classifier } = fakes();
-	await assert.rejects(
-		() => readPage(detector, classifier, numbered(), { rotation: 'auto' }),
-		/rotation/
-	);
+	const read = (opts) => readPage(detector, classifier, numbered(), opts);
+	await assert.rejects(() => read({ rotation: 'auto' }), /rotation/);
+	await assert.rejects(() => read({ side: 'verso' }), /side/);
+	await assert.rejects(() => read({ light: 'left' }), /light/);
 });

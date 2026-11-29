@@ -7,8 +7,8 @@ model, and lays the cells out in lines. Both models run in the browser through
 onnxruntime-web. The Python here is a small second implementation of detection and classification,
 used for labeling and to generate test fixtures.
 
-Training, evaluation, labeling and experiments live in the separate, private
-`braille-research` repository, along with research notes, plans and result files:
+Training, evaluation and labeling live in the separate `braille-training` repository.
+Research notes, plans and result files live in the private `braille-research` repository:
 `AUDIT.md` there lists known bugs or unfinished validation, and `RESEARCH.md` is old
 and has errors (corrections are up front). Comments in this code that cite those files refer
 to that repository.
@@ -17,12 +17,21 @@ to that repository.
 
 | Path | What |
 |---|---|
-| `js/src/` | The reader: turning a photo as the user asks, scale-normalized tiled detection, classification, line layout |
+| `js/src/` | The reader: turning a photo as the user asks, correcting for light from the bottom, reading either side of a page, scale-normalized tiled detection, classification, line layout |
 | `reader.py` | Python tiled detection and classification, used only by labeling and the JS test fixtures |
 | `dot_pattern_utils.py` | Tiling and box conventions that the readers and training must share |
 | `model_fetch.py` | Finds the trained models, or downloads the pinned release |
 
 The trained models live in the sibling `dataset` repo (`../dataset/models`).
+
+## Sides and lighting
+
+The detector tells raised dots from the dents of the other side by their shadows, and expects
+light from the top of the page. `readPage` takes two options that the caller (in the web editor,
+the user) sets when a page reads wrong: `light: 'bottom'` inverts the image to correct for light
+from the other end, and `side: 'back'` reads the other side of a double-sided page from the same
+photo (mirrored, with the opposite shading). Neither is detected automatically. `reader.py` has
+neither.
 
 ## Setup
 
