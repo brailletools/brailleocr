@@ -51,9 +51,13 @@ def yolo_class_to_bits6(model, cls):
 def run_detection(img, model, max_det):
     """Detect at LOW_CONF. Returns dicts with cx, cy, h, w, char, bits, conf, rescued."""
     import os
-    with tempfile.NamedTemporaryFile(suffix='.jpg', delete=False) as tmp:
-        img.save(tmp.name, quality=92)
-        tmp_path = tmp.name
+    fd, tmp_path = tempfile.mkstemp(suffix='.jpg')
+    os.close(fd)
+    try:
+        img.save(tmp_path, quality=92)
+        results = model(tmp_path, verbose=False, max_det=max_det, conf=LOW_CONF, iou=NMS_IOU)
+    finally:
+        os.unlink(tmp_path)
     try:
         results = model(tmp_path, verbose=False, max_det=max_det, conf=LOW_CONF, iou=NMS_IOU)
     finally:
