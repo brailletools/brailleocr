@@ -17,7 +17,7 @@ to that repository.
 
 | Path | What |
 |---|---|
-| `js/src/` | The reader: orientation search, scale-normalized tiled detection, classification, line layout |
+| `js/src/` | The reader: turning a photo as the user asks, scale-normalized tiled detection, classification, line layout |
 | `reader.py` | Python tiled detection and classification, used only by labeling and the JS test fixtures |
 | `dot_pattern_utils.py` | Tiling and box conventions that the readers and training must share |
 | `model_fetch.py` | Finds the trained models, or downloads the pinned release |
