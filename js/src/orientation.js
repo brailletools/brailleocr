@@ -1,34 +1,19 @@
-// Finds which way up a photo of a braille page is. Phones photographing a page
-// from above often record no meaningful orientation, and the detector and
-// classifier were only trained on upright pages, so a sideways or upside-down
-// photo reads as noise.
+// Reads one side of a page, at the turn the caller asks for.
 //
-// The image is tried at several turns and two questions are answered:
-//   1. Sideways? The share of very confident detections is far higher on the
-//      axis where lines run horizontally. Both directions along an axis have to
-//      be tried: an upside-down page can look as unconfident as a sideways one.
-//   2. Upside down? Confidence can't settle this (lighting can favor the wrong
-//      way), but text braille uses the top row of a cell (dots 1, 4) much more
-//      than the bottom row (dots 3, 6), and a half turn swaps them.
+// The detector and classifier were only trained on upright pages, so a sideways or
+// upside-down photo reads as nonsense. Which way up a photo is, is left to the user: the
+// automatic search this module used to hold turned pages the wrong way (it chose the
+// direction from how often each dot row is used, which did not carry over to retrained
+// models) and read most photos several times to do it.
 //
-// Thresholds come from fifteen real page photos. The caller should always let
-// the user override the result.
+// Light and side are left to the user for the same reason. The detector tells raised dots
+// from the dents of the other side by their shadows, and learned them lit from the top of
+// the page. Light from the bottom swaps the two; inverting the image roughly swaps them
+// back. The other side of a double-sided page is the mirror image with the opposite
+// shading: its dots are the dents seen from this side. Choosing between the two shadings by
+// detection confidence was tried and dropped: it turned good pages into the other side.
 
 import { detectScaleNormalized } from './tiling.js';
-
-/** Detections at or above this confidence count toward the orientation score. */
-export const SURE_CONF = 0.6;
-/** An upright reading at least this good ends the search early. */
-export const CLEAR_SHARE = 0.9;
-export const CLEAR_RATIO = 1.1;
-/** The other axis must beat the as-shot axis by this much to turn sideways. */
-export const AXIS_MARGIN = 0.1;
-/** The turned page's top/bottom ratio must be this much higher to flip it. */
-export const FLIP_MARGIN = 0.15;
-/** A turn is only made toward an axis or page with at least this confident share. */
-export const MIN_SHARE_TO_TURN = 0.25;
-/** Fewer cells than this is too little evidence to turn a photo. */
-export const MIN_CELLS_TO_TURN = 20;
 
 /**
  * Turns an image clockwise by a quarter-turn multiple.
@@ -69,105 +54,70 @@ export function rotateImage(image, degrees) {
 	return { rgb: out, width: outW, height: outH };
 }
 
-/** Share of detections at or above SURE_CONF. */
-export function confidentShare(boxes) {
-	return boxes.length ? boxes.filter((b) => b.conf >= SURE_CONF).length / boxes.length : 0;
-}
-
 /**
- * Raised dots in the top row divided by raised dots in the bottom row.
- * @param {string[]} bits - 6-char strings, index i = dot i+1
+ * Mirrors an image left to right.
+ * @param {{rgb: Float32Array, width: number, height: number}} image - HWC RGB
  */
-export function topBottomRatio(bits) {
-	let top = 0;
-	let bottom = 0;
-	for (const b of bits) {
-		top += (b[0] === '1') + (b[3] === '1');
-		bottom += (b[2] === '1') + (b[5] === '1');
+export function mirrorImage({ rgb, width, height }) {
+	const out = new Float32Array(rgb.length);
+	for (let y = 0; y < height; y++) {
+		for (let x = 0; x < width; x++) {
+			const src = (y * width + x) * 3;
+			const dst = (y * width + width - 1 - x) * 3;
+			out[dst] = rgb[src];
+			out[dst + 1] = rgb[src + 1];
+			out[dst + 2] = rgb[src + 2];
+		}
 	}
-	return top / Math.max(1, bottom);
+	return { rgb: out, width, height };
 }
 
 /**
- * Detects and classifies the cells of a page, turning the image first.
- *
- * With rotation 'auto' the turn is estimated (see this module's header). A
- * clearly upright photo costs one detection pass; anything else costs four.
+ * Swaps light and dark.
+ * @param {{rgb: Float32Array, width: number, height: number}} image - HWC RGB, 0-255
+ */
+export function invertImage({ rgb, width, height }) {
+	return { rgb: rgb.map((v) => 255 - v), width, height };
+}
+
+/**
+ * Turns the image as asked, then detects and classifies the cells of one side.
  *
  * @param {import('./detector.js').CellDetector} detector
  * @param {import('./classifier.js').CellClassifier} classifier
  * @param {{rgb: Float32Array, width: number, height: number}} image
- * @param {{rotation?: 'auto'|0|90|180|270, confThreshold?: number,
- *          onStage?: (stage: 'detecting'|'orienting'|'classifying') => void}} [opts]
- * @returns {Promise<{rotation: 0|90|180|270,
+ * @param {{rotation?: 0|90|180|270, side?: 'front'|'back', light?: 'top'|'bottom',
+ *          confThreshold?: number, targetCellPx?: number,
+ *          onStage?: (stage: 'detecting'|'classifying') => void}} [opts] - rotation is the
+ *   clockwise turn to apply first (default 0: read the photo as taken). side is which side
+ *   of the page to read (default 'front', the side facing the camera). light is the end of
+ *   the turned page the light comes from (default 'top').
+ * @returns {Promise<{rotation: 0|90|180|270, side: 'front'|'back', light: 'top'|'bottom',
  *          cells: Array<{cx:number, cy:number, w:number, h:number, conf:number, bits:string}>}>}
- *   Cell coordinates are in the turned image.
+ *   Cell coordinates are in the turned image, mirrored left to right for the back side.
  */
 export async function readPage(detector, classifier, image, opts = {}) {
-	const { rotation = 'auto', onStage, ...detectOpts } = opts;
-
-	// Turned pixels are not kept between steps: four copies of a phone photo
-	// would be several hundred megabytes in the browser.
-	const detect = async (degrees) => {
-		const turned = rotateImage(image, degrees);
-		const boxes = await detectScaleNormalized(
-			detector,
-			turned.rgb,
-			turned.width,
-			turned.height,
-			detectOpts
-		);
-		return { degrees, boxes, share: confidentShare(boxes) };
-	};
-	const classify = async (candidate) => {
-		const turned = rotateImage(image, candidate.degrees);
-		const bits = await classifier.classify(
-			turned.rgb,
-			turned.width,
-			turned.height,
-			candidate.boxes
-		);
-		return { ...candidate, bits, ratio: topBottomRatio(bits) };
-	};
-	const result = ({ degrees, boxes, bits }) => ({
-		rotation: degrees,
-		cells: boxes.map((b, i) => ({ ...b, bits: bits[i] }))
-	});
+	const { rotation = 0, side = 'front', light = 'top', onStage, ...detectOpts } = opts;
+	if (!['front', 'back'].includes(side)) {
+		throw new Error(`side must be 'front' or 'back', not ${side}`);
+	}
+	if (!['top', 'bottom'].includes(light)) {
+		throw new Error(`light must be 'top' or 'bottom', not ${light}`);
+	}
+	let view = rotateImage(image, rotation);
+	if (side === 'back') view = mirrorImage(view);
+	if ((light === 'bottom') !== (side === 'back')) view = invertImage(view);
 
 	onStage?.('detecting');
-	const asShot = await detect(rotation === 'auto' ? 0 : rotation);
-	if (rotation !== 'auto') {
-		onStage?.('classifying');
-		return result(await classify(asShot));
-	}
-
+	const boxes = await detectScaleNormalized(
+		detector,
+		view.rgb,
+		view.width,
+		view.height,
+		detectOpts
+	);
 	onStage?.('classifying');
-	const first = await classify(asShot);
-	const enough = (c) => c.boxes.length >= MIN_CELLS_TO_TURN;
-	if (enough(first) && first.share >= CLEAR_SHARE && first.ratio >= CLEAR_RATIO) {
-		return result(first);
-	}
+	const bits = await classifier.classify(view.rgb, view.width, view.height, boxes);
 
-	onStage?.('orienting');
-	const half = await detect(180);
-	const quarter = await detect(90);
-	const threeQuarter = await detect(270);
-	const score = (...pair) => Math.max(0, ...pair.filter(enough).map((c) => c.share));
-	const acrossScore = score(quarter, threeQuarter);
-	const sideways =
-		acrossScore >= MIN_SHARE_TO_TURN && acrossScore > score(first, half) + AXIS_MARGIN;
-
-	onStage?.('classifying');
-	if (sideways) {
-		const readable = [];
-		for (const c of [quarter, threeQuarter].filter(enough)) readable.push(await classify(c));
-		return result(readable.reduce((a, b) => (b.ratio > a.ratio ? b : a)));
-	}
-	if (!enough(half) || half.share < MIN_SHARE_TO_TURN) return result(first);
-	const flipped = await classify(half);
-	// A page that already reads as top-heavy is never turned over.
-	const flip =
-		!enough(first) ||
-		(first.ratio < CLEAR_RATIO && flipped.ratio > first.ratio + FLIP_MARGIN);
-	return result(flip ? flipped : first);
+	return { rotation, side, light, cells: boxes.map((b, i) => ({ ...b, bits: bits[i] })) };
 }

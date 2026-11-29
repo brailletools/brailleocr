@@ -1,4 +1,4 @@
-export { CellDetector } from './detector.js';
+export { CellDetector, NMS_IOU } from './detector.js';
 export { CellClassifier } from './classifier.js';
 export { letterbox, bilinearResize, hwcToChwNormalized, cropRgbHwc } from './imageOps.js';
 export { nms, iou } from './nms.js';
@@ -21,7 +21,7 @@ export {
 	NEIGHBOR_QUALITY_CONF,
 	SLOT_FIT_TOLERANCE_FRAC
 } from './tiling.js';
-export { readPage, rotateImage, confidentShare, topBottomRatio } from './orientation.js';
+export { readPage, rotateImage, mirrorImage, invertImage } from './orientation.js';
 export {
 	estimateSkew,
 	estimatePitch,

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { readPage, rotateImage, topBottomRatio } from '../src/orientation.js';
+import { invertImage, mirrorImage, readPage, rotateImage } from '../src/orientation.js';
 
 /** 3x2 image whose red channel numbers the pixels 0..5, row by row. */
 const numbered = () => {
@@ -19,84 +19,78 @@ test('rotateImage turns clockwise', () => {
 	assert.throws(() => rotateImage(numbered(), 45), /rotation/);
 });
 
-test('topBottomRatio compares dots 1 and 4 with dots 3 and 6', () => {
-	assert.equal(topBottomRatio(['100100', '100000', '001000']), 3);
-});
+/** A page as long as the detector's tile, so it is passed to the detector unscaled. */
+const page640 = () => {
+	const image = { rgb: new Float32Array(640 * 320 * 3), width: 640, height: 320 };
+	image.rgb[319 * 640 * 3] = 7; // the bottom-left pixel, which a clockwise turn puts top left
+	return image;
+};
 
-// Fakes standing in for the ONNX models. The image's corner pixel records which
-// way it has been turned, so the fakes can answer differently for each turn.
-// `upright` is the clockwise turn that puts the fake page the right way up.
-function fakes(upright, nCells = 30) {
-	const SIZE = 64;
-	const image = { rgb: new Float32Array(SIZE * SIZE * 3), width: SIZE, height: SIZE };
-	image.rgb[0] = 1; // marks the original top-left corner
-	const turnOf = (rgb) => {
-		const at = (x, y) => rgb[(y * SIZE + x) * 3] === 1;
-		if (at(0, 0)) return 0;
-		if (at(SIZE - 1, 0)) return 90;
-		if (at(SIZE - 1, SIZE - 1)) return 180;
-		return 270;
-	};
+/** Fakes standing in for the ONNX models, recording what they were shown. */
+function fakes() {
+	const seen = [];
+	const classified = [];
 	const detector = {
-		async detect(rgb) {
-			const sideways = (turnOf(rgb) - upright + 360) % 180 !== 0;
-			return Array.from({ length: nCells }, (_, i) => ({
-				cx: 2 + i * 2,
-				cy: 32,
-				w: 1,
-				h: 2,
-				conf: sideways && i % 2 ? 0.1 : 0.9
-			}));
+		async detect(rgb, w, h) {
+			seen.push([w, h, rgb[0]]);
+			return [{ cx: 1, cy: 1, w: 30, h: 46, conf: 0.9 }];
 		}
 	};
 	const classifier = {
-		async classify(rgb, w, h, boxes) {
-			const upsideDown = turnOf(rgb) === (upright + 180) % 360;
-			return boxes.map(() => (upsideDown ? '001000' : '100000'));
+		classify: async (rgb, w, h, boxes) => {
+			classified.push(rgb[0]);
+			return boxes.map(() => '100000');
 		}
 	};
-	return { detector, classifier, image };
+	return { detector, classifier, seen, classified };
 }
 
-for (const upright of [0, 90, 180, 270]) {
-	test(`readPage turns a photo that needs ${upright} degrees`, async () => {
-		const { detector, classifier, image } = fakes(upright);
-		const { rotation, cells } = await readPage(detector, classifier, image);
-		assert.equal(rotation, upright);
-		assert.ok(cells.every((c) => c.bits === '100000'));
+test('mirrorImage swaps left and right, invertImage light and dark', () => {
+	assert.deepEqual(reds(mirrorImage(numbered())), [2, 1, 0, 5, 4, 3]);
+	assert.deepEqual(reds(invertImage(numbered())), [255, 254, 253, 252, 251, 250]);
+});
+
+test('readPage reads a photo as taken, in one pass, unless told otherwise', async () => {
+	const { detector, classifier, seen } = fakes();
+	const stages = [];
+	const page = await readPage(detector, classifier, page640(), {
+		onStage: (s) => stages.push(s)
 	});
-}
-
-test('readPage obeys an explicit rotation', async () => {
-	const { detector, classifier, image } = fakes(180);
-	const { rotation } = await readPage(detector, classifier, image, { rotation: 90 });
-	assert.equal(rotation, 90);
+	assert.deepEqual([page.rotation, page.side, page.light], [0, 'front', 'top']);
+	assert.deepEqual(seen, [[640, 320, 0]]);
+	assert.deepEqual(stages, ['detecting', 'classifying']);
+	assert.equal(page.cells[0].bits, '100000');
 });
 
-test('readPage leaves a photo alone when there are too few cells to judge', async () => {
-	const { detector, classifier, image } = fakes(180, 5);
-	const { rotation } = await readPage(detector, classifier, image);
-	assert.equal(rotation, 0);
+test('side and light decide what the models are shown', async () => {
+	const image = page640(); // top left is 0
+	image.rgb[639 * 3] = 9; // the top-right pixel, which mirroring puts top left
+	const expected = [
+		['front', 'top', 0], // as it is
+		['front', 'bottom', 255], // inverted
+		['back', 'top', 246], // mirrored and inverted
+		['back', 'bottom', 9] // mirrored
+	];
+	for (const [side, light, first] of expected) {
+		const { detector, classifier, seen, classified } = fakes();
+		const page = await readPage(detector, classifier, image, { side, light });
+		assert.deepEqual([page.side, page.light], [side, light]);
+		assert.deepEqual(seen, [[640, 320, first]], `${side}, light from the ${light}`);
+		assert.deepEqual(classified, [first]);
+	}
 });
 
-test('readPage stops after one pass on a clearly upright page', async () => {
-	const { detector, classifier, image } = fakes(0);
-	// Make the fake reading clearly top-heavy and count detector calls.
-	let calls = 0;
-	const detect = detector.detect;
-	detector.detect = (...args) => (calls++, detect(...args));
-	await readPage(detector, classifier, image, { rotation: 0 });
-	const onePass = calls;
-	calls = 0;
-	const { rotation } = await readPage(detector, classifier, image);
-	assert.equal(rotation, 0);
-	assert.equal(calls, onePass);
+test('readPage applies the turn it is given', async () => {
+	const { detector, classifier, seen } = fakes();
+	const page = await readPage(detector, classifier, page640(), { rotation: 90 });
+	assert.equal(page.rotation, 90);
+	assert.deepEqual(seen, [[320, 640, 7]]);
 });
 
-test('readPage does not turn toward a reading it has little confidence in', async () => {
-	const { detector, classifier, image } = fakes(180);
-	const detect = detector.detect;
-	detector.detect = async (...args) => (await detect(...args)).map((b) => ({ ...b, conf: 0.1 }));
-	const { rotation } = await readPage(detector, classifier, image);
-	assert.equal(rotation, 0);
+test('readPage rejects a turn, side or light it does not know', async () => {
+	const { detector, classifier } = fakes();
+	const read = (opts) => readPage(detector, classifier, numbered(), opts);
+	await assert.rejects(() => read({ rotation: 'auto' }), /rotation/);
+	await assert.rejects(() => read({ side: 'verso' }), /side/);
+	await assert.rejects(() => read({ light: 'left' }), /light/);
 });
