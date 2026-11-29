@@ -54,15 +54,15 @@ def bits6_to_label(bits6):
 #
 # (Angelina's user-upload labels follow DSBI's convention, so the loader that treats
 # "Angelina" as one source was mixing both.) A detector trained on both learns an average
-# box, and the classifier crops whatever box the detector draws. Narrow-convention images
-# are rescaled about each box's centre to the wide convention, which most of the data
-# already uses. Images that are already wide, or too sparse to measure, are untouched.
-# Target shapes (width/pitch, height/pitch). 'wide' is the default. 'narrow' exists so the
-# two can be compared by retraining (AUDIT B4): classifying ground-truth boxes with the old,
-# mixed-data classifier was better on narrow boxes, but that classifier had learned narrow
-# crops, so it does not say which shape is better.
+# box, and the classifier crops whatever box the detector draws. Images drawn the other way
+# are rescaled about each box's centre to the chosen shape. Images already close to it, or
+# too sparse to measure, are untouched.
+# Target shapes are (width/pitch, height/pitch). 'narrow' is the default since the
+# 2026-11-28 retraining comparison (braille-research, AUDIT section H): classifiers were
+# equally accurate with either shape, but the detector found clearly more cells on
+# two-sided pages with narrow boxes, also when resolution was matched.
 BOX_SHAPES = {'wide': (0.75, 1.16), 'narrow': (0.54, 1.08)}
-DEFAULT_BOX_SHAPE = 'wide'
+DEFAULT_BOX_SHAPE = 'narrow'
 BOX_SHAPE_TOLERANCE = 0.12     # a page already within this fraction of the target is left alone
 MIN_CELLS_TO_MEASURE = 20
 
