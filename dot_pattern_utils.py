@@ -69,7 +69,10 @@ MIN_CELLS_TO_MEASURE = 20
 
 def _median(values):
     values = sorted(values)
-    return values[len(values) // 2]
+    mid = len(values) // 2
+    if len(values) % 2:
+        return values[mid]
+    return (values[mid - 1] + values[mid]) / 2
 
 
 def box_shape_over_pitch(cells, img_w, img_h):
