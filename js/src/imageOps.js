@@ -165,7 +165,8 @@ export function scaleOntoCanvas(src, srcW, srcH, scale, size = 640, padValue = 1
 	let w = srcW;
 	let h = srcH;
 	if (scale < 0.5) {
-		({ data, w, h } = boxDownscale(src, srcW, srcH, Math.floor(1 / scale)));
+		const k = Math.min(Math.floor(1 / scale), srcW, srcH);
+		({ data, w, h } = boxDownscale(src, srcW, srcH, k));
 	}
 	const outW = Math.max(1, Math.min(size, Math.round(srcW * scale)));
 	const outH = Math.max(1, Math.min(size, Math.round(srcH * scale)));
