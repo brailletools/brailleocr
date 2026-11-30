@@ -30,6 +30,7 @@ LOW_CONF = 0.05                  # collect everything above this
 HIGH_CONF = 0.30                 # reliable detections
 CONTAINER_MIN_CANDIDATES = 3     # fewer detections than this are probably noise
 NMS_IOU = 0.3                    # detector overlap threshold; same as js/src/detector.js
+MAX_DET = 2000                   # most cells per detector call; same as js/src/detector.js
 TILE_DEDUPE_IOU = 0.5            # merge threshold for cells seen in two overlapping tiles
 TILE_EDGE_MARGIN_FRAC = 0.05     # a cell touching the crop edge of a tile is only partly
                                  # seen (falsely narrow): drop it and rely on the
@@ -148,7 +149,7 @@ def run_detection_tiled(img, model, max_det, native_tile_size):
     return _dedupe_cells(all_cells)
 
 
-def detect_scale_normalized(img, model, max_det=2000, target_cell_px=TARGET_CELL_PX):
+def detect_scale_normalized(img, model, max_det=MAX_DET, target_cell_px=TARGET_CELL_PX):
     """Tile at the default size, measure the median cell width, and re-tile at the size
     that lands cells at target_cell_px if that differs by more than 50%. Returns every
     detection at or above LOW_CONF (filter on `conf` as needed), or [] if there are too

@@ -160,3 +160,25 @@ test('CellDetector.detect rejects an unexpected output shape before reading cand
 
 	await assert.rejects(() => detector.detect(rgb, 4, 4), /Unexpected detector output shape/);
 });
+
+test('CellDetector.detect keeps every cell of a dense tile, well past 300', async () => {
+	// 600 separate cells in one 640 px tile, the (1, 5, anchors) layout the export produces.
+	const n = 600;
+	const data = new Float32Array(5 * n);
+	for (let i = 0; i < n; i++) {
+		data[i] = 10 + (i % 30) * 20; // cx
+		data[n + i] = 10 + Math.floor(i / 30) * 30; // cy
+		data[2 * n + i] = 12; // w
+		data[3 * n + i] = 20; // h
+		data[4 * n + i] = 0.9; // conf
+	}
+	const fakeSession = {
+		inputNames: ['images'],
+		outputNames: ['output0'],
+		async run() {
+			return { output0: { dims: [1, 5, n], data } };
+		}
+	};
+	const cells = await new CellDetector(fakeSession).detect(new Float32Array(640 * 640 * 3), 640, 640);
+	assert.equal(cells.length, n);
+});
