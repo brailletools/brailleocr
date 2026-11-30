@@ -180,3 +180,28 @@ test('a fitted slope of exactly zero anchors on the recent mean, like any other 
 	const cells = [116, 100, 100, 100, 116, 84].map((cy, i) => cell(i * 35, cy));
 	assert.equal(groupIntoLines(cells).length, 1);
 });
+
+test('layoutCellsIntoLines measures pitch and spaces along a tilted line', () => {
+	// Pitch 35, boxes 33 wide, tilted 22 degrees: neighbors are only 32.5 apart horizontally,
+	// less than a box width, so horizontal gaps lose every real pitch and the blank cell.
+	const t = (22 * Math.PI) / 180;
+	const cells = [];
+	for (let l = 0; l < 3; l++) {
+		for (const i of [0, 1, 2, 3, 5, 6, 7, 8]) {
+			const x = 100 + i * 35;
+			const y = 100 + l * 80;
+			cells.push({
+				...cell(x * Math.cos(t) - y * Math.sin(t), x * Math.sin(t) + y * Math.cos(t)),
+				w: 33
+			});
+		}
+	}
+	const lines = layoutCellsIntoLines(cells);
+	assert.equal(lines.length, 3);
+	for (const line of lines) {
+		assert.deepEqual(
+			line.map((c) => Boolean(c.isSpace)),
+			[false, false, false, false, true, false, false, false, false]
+		);
+	}
+});
