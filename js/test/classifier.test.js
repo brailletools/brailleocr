@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import sharp from 'sharp';
 import { CellClassifier } from '../src/classifier.js';
+import { antialiasedResize } from '../src/imageOps.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPOS_ROOT = join(__dirname, '..', '..', '..');
@@ -84,4 +85,30 @@ test('CellClassifier._cropAndResize produces a full, non-NaN crop for a box at t
 
 	assert.equal(crop.length, 3 * 64 * 64);
 	assert.ok(crop.every((v) => Number.isFinite(v)), 'crop must contain only finite values, no NaN/undefined');
+});
+
+test('antialiasedResize matches Pillow bilinear, shrinking and enlarging', () => {
+	const src = Float32Array.from({ length: 35 }, (_, i) => ((i % 7) * 37 + Math.floor(i / 7) * 91) % 256);
+	const close = (got, want) =>
+		want.forEach((v, i) => assert.ok(Math.abs(got[i] - v) < 0.01, `pixel ${i}: ${got[i]} != ${v}`));
+	// Image.resize(size, BILINEAR) of the same 7x5 mode 'F' image, Pillow 12.3.
+	close(antialiasedResize(src, 7, 5, 3, 2, 1), [98.61, 129.444, 129.182, 106.065, 118.417, 128.325]);
+	close(antialiasedResize(src, 7, 5, 10, 8, 1).slice(0, 12), [
+		0, 20.35, 46.25, 72.15, 98.05, 123.95, 149.85, 175.75, 201.65, 222, 39.812, 60.162
+	]);
+});
+
+test('CellClassifier._cropAndResize averages detail finer than a 64 px crop can hold', () => {
+	// One-pixel black and white columns, cropped about 4x larger than the classifier input.
+	// Sampling two source pixels per output pixel turns them into false black/white bands;
+	// averaging gives grey.
+	const classifier = new CellClassifier({});
+	const size = 400;
+	const rgb = new Float32Array(size * size * 3);
+	for (let i = 0; i < size * size; i++) rgb.fill(i % 2 ? 255 : 0, i * 3, i * 3 + 3);
+
+	const crop = classifier._cropAndResize(rgb, size, size, { cx: 200, cy: 200, w: 218, h: 218 });
+
+	const red = Array.from(crop.slice(0, 64 * 64), (v) => (v * 0.229 + 0.485) * 255);
+	assert.ok(red.every((v) => Math.abs(v - 127.5) < 12), `range ${Math.min(...red)}..${Math.max(...red)}`);
 });

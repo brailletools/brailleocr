@@ -1,5 +1,5 @@
 import * as ort from 'onnxruntime-web';
-import { bilinearResize } from './imageOps.js';
+import { antialiasedResize } from './imageOps.js';
 
 const IMAGENET_MEAN = [0.485, 0.456, 0.406];
 const IMAGENET_STD = [0.229, 0.224, 0.225];
@@ -75,7 +75,8 @@ export class CellClassifier {
 			cropped.set(rgbHwc.subarray(srcRow, srcRow + cropW * 3), dstRow);
 		}
 
-		const resized = bilinearResize(cropped, cropW, cropH, 64, 64, 3);
+		// Anti-aliased when shrinking, like the resize the classifier was trained with.
+		const resized = antialiasedResize(cropped, cropW, cropH, 64, 64, 3);
 
 		const chw = new Float32Array(3 * 64 * 64);
 		const plane = 64 * 64;

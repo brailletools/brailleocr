@@ -48,6 +48,65 @@ export function bilinearResize(src, srcW, srcH, dstW, dstH, channels) {
 }
 
 /**
+ * For each output pixel along one axis: the first source pixel it reads and the weights of
+ * the pixels from there. A triangle filter as wide as the shrink factor (1 when enlarging).
+ */
+function triangleWeights(srcLen, dstLen) {
+	const scale = srcLen / dstLen;
+	const radius = Math.max(scale, 1);
+	return Array.from({ length: dstLen }, (_, d) => {
+		const center = (d + 0.5) * scale;
+		const first = Math.max(0, Math.floor(center - radius + 0.5));
+		const end = Math.min(srcLen, Math.floor(center + radius + 0.5));
+		const weights = [];
+		for (let s = first; s < end; s++) {
+			weights.push(Math.max(0, 1 - Math.abs((s + 0.5 - center) / radius)));
+		}
+		const sum = weights.reduce((a, b) => a + b, 0);
+		return { first, weights: weights.map((w) => w / sum) };
+	});
+}
+
+/**
+ * Anti-aliased bilinear resize, as Pillow's Image.resize(BILINEAR) does it: when shrinking,
+ * every source pixel under an output pixel contributes. This is how the classifier's crops
+ * are resized in training and in reader.py. Not rounded to whole pixel values, so results
+ * differ from Pillow's by up to about one level in 255.
+ * @param {Float32Array} src - HWC, values 0-255
+ */
+export function antialiasedResize(src, srcW, srcH, dstW, dstH, channels) {
+	const columns = triangleWeights(srcW, dstW);
+	const rows = triangleWeights(srcH, dstH);
+
+	// Across first, then down.
+	const across = new Float32Array(dstW * srcH * channels);
+	for (let y = 0; y < srcH; y++) {
+		for (let x = 0; x < dstW; x++) {
+			const { first, weights } = columns[x];
+			for (let c = 0; c < channels; c++) {
+				let sum = 0;
+				for (let i = 0; i < weights.length; i++) {
+					sum += weights[i] * src[(y * srcW + first + i) * channels + c];
+				}
+				across[(y * dstW + x) * channels + c] = sum;
+			}
+		}
+	}
+	const dst = new Float32Array(dstW * dstH * channels);
+	for (let y = 0; y < dstH; y++) {
+		const { first, weights } = rows[y];
+		for (let x = 0; x < dstW * channels; x++) {
+			let sum = 0;
+			for (let i = 0; i < weights.length; i++) {
+				sum += weights[i] * across[(first + i) * dstW * channels + x];
+			}
+			dst[y * dstW * channels + x] = sum;
+		}
+	}
+	return dst;
+}
+
+/**
  * Replicates ultralytics' LetterBox(new_shape, auto=True, stride=32,
  * scaleup=True): resize preserving aspect ratio so the image fits within
  * new_shape, then pad only up to the nearest stride multiple (not all the
