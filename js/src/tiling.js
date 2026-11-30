@@ -143,6 +143,8 @@ function pickBetterGridFit(a, b, others, angle) {
 	const allGaps = [];
 	for (let k = 1; k < sortedRow.length; k++) allGaps.push(sortedRow[k].x - sortedRow[k - 1].x);
 	const typicalGap = allGaps.length ? median(allGaps) : Math.max(a.w, b.w) * 1.7;
+	// Most of the row sits at one x: there is no grid to fit.
+	if (typicalGap <= 0) return null;
 
 	// Robust local grid line: fixed slope = typicalGap, median-of-residuals
 	// intercept across every quality neighbor in the row (anchored at the
@@ -202,11 +204,11 @@ export function resolveOverlaps(cells, iouThreshold = RESIDUAL_OVERLAP_IOU) {
 		return ix < iy ? `${ix}-${iy}` : `${iy}-${ix}`;
 	};
 	const unresolvable = new Set();
+	const clear = cells.filter((c) => cells.every((o) => o === c || iou(c, o) <= iouThreshold));
+	if (clear.length === cells.length) return kept;
 	// The page tilt, from the cells nothing overlaps: the direction between two boxes on one
 	// cell says nothing about the direction of the lines.
-	const angle = estimateSkew(
-		cells.filter((c) => cells.every((o) => o === c || iou(c, o) <= iouThreshold))
-	);
+	const angle = estimateSkew(clear);
 
 	for (;;) {
 		let bestPair = null;

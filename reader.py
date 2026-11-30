@@ -166,6 +166,8 @@ def resolve_overlaps(cells, iou_threshold=RESIDUAL_OVERLAP_IOU):
     pairs = [(_cell_iou(a, b), i, j) for i, a in enumerate(cells)
              for j, b in enumerate(cells[i + 1:], i + 1)]
     pairs = sorted((p for p in pairs if p[0] > iou_threshold), key=lambda p: -p[0])
+    if not pairs:
+        return list(cells)
     overlapped = {k for _, i, j in pairs for k in (i, j)}
     angle = _estimate_skew([c for k, c in enumerate(cells) if k not in overlapped])
     kept = dict(enumerate(cells))
