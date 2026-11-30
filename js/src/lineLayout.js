@@ -76,7 +76,8 @@ function predictY(line, cx, cellW) {
 	const recent = line.slice(-SLOPE_WINDOW);
 	const meanX = recent.reduce((sum, p) => sum + p.x, 0) / recent.length;
 	const meanY = recent.reduce((sum, p) => sum + p.y, 0) / recent.length;
-	let slope = 0;
+	// null: the run is too short to estimate a slope from. Zero is an estimate (a level line).
+	let slope = null;
 	if (recent[recent.length - 1].x - recent[0].x >= MIN_SLOPE_SPAN_CELLS * cellW) {
 		let num = 0;
 		let den = 0;
@@ -89,7 +90,7 @@ function predictY(line, cx, cellW) {
 	const last = line[line.length - 1];
 	// Anchor on the recent cells' mean rather than the last cell alone, so one
 	// badly placed box doesn't pull the rest of the line off course.
-	return slope ? meanY + slope * (cx - meanX) : last.y;
+	return slope === null ? last.y : meanY + slope * (cx - meanX);
 }
 
 /**

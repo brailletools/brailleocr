@@ -172,3 +172,11 @@ test('one stray far-away detection adds a bounded number of blanks', () => {
 	const blanks = layoutCellsIntoLines(cells)[0].filter((c) => c.isSpace).length;
 	assert.equal(blanks, 5);
 });
+
+test('a fitted slope of exactly zero anchors on the recent mean, like any other slope', () => {
+	// The first and last of five cells sit equally low, so the fitted slope is exactly 0 and
+	// the line's recent mean is y = 106.4. The sixth cell is near that mean but more than a
+	// line band from the last, badly placed, cell.
+	const cells = [116, 100, 100, 100, 116, 84].map((cy, i) => cell(i * 35, cy));
+	assert.equal(groupIntoLines(cells).length, 1);
+});
