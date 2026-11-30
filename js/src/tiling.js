@@ -256,7 +256,8 @@ async function detectSmallImage(detector, rgbHwc, imgW, imgH, nativeTileSize, op
  * full-image coordinates, then dedupes across tile-overlap zones by reusing
  * the same nms() this package already uses for within-tile NMS, just at a
  * different (looser) threshold — this is the same operation pipeline.py's
- * _dedupe_cells() performs, not a different algorithm. A final
+ * _dedupe_cells() performs, not a different algorithm. An image that fits in
+ * one tile needs none of that. In both cases a final
  * resolveOverlaps() pass (not from pipeline.py) then cleans up residual
  * near-duplicate pairs nms() didn't merge, by a robust multi-neighbor grid
  * fit rather than confidence alone or a single nearest neighbor — see
@@ -271,10 +272,13 @@ async function detectSmallImage(detector, rgbHwc, imgW, imgH, nativeTileSize, op
 export async function detectTiled(detector, rgbHwc, imgW, imgH, nativeTileSize, opts = {}) {
 	const boxes = makeTileBoxes(imgW, imgH, nativeTileSize);
 	if (boxes.length === 1) {
-		if (nativeTileSize > Math.max(imgW, imgH)) {
-			return detectSmallImage(detector, rgbHwc, imgW, imgH, nativeTileSize, opts);
-		}
-		return detector.detect(rgbHwc, imgW, imgH, opts);
+		// Nothing to merge between tiles, but the detector's own NMS leaves the same
+		// residual overlapping pairs on one tile as on many.
+		const cells =
+			nativeTileSize > Math.max(imgW, imgH)
+				? await detectSmallImage(detector, rgbHwc, imgW, imgH, nativeTileSize, opts)
+				: await detector.detect(rgbHwc, imgW, imgH, opts);
+		return resolveOverlaps(cells);
 	}
 
 	const margin = nativeTileSize * TILE_EDGE_MARGIN_FRAC;

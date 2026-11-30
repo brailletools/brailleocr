@@ -170,3 +170,24 @@ test('the tile size follows the box width the detector was trained to see', asyn
 	assert.deepEqual(await run({}), [640, 1280]); // default 30 px
 	assert.deepEqual(await run({ targetCellPx: 20 }), [640, 1920]);
 });
+
+for (const [name, imgW, imgH, tile] of [
+	['an image that fills its tile', 600, 400, 600],
+	['an image smaller than its tile', 300, 200, 640]
+]) {
+	test(`residual overlapping detections are resolved on ${name}`, async () => {
+		// Two boxes on one cell with IoU about 0.23: under the detector's NMS threshold,
+		// over RESIDUAL_OVERLAP_IOU.
+		const detector = {
+			async detect() {
+				return [
+					{ cx: 100, cy: 100, w: 40, h: 60, conf: 0.8 },
+					{ cx: 125, cy: 100, w: 40, h: 60, conf: 0.3 }
+				];
+			}
+		};
+		const cells = await detectTiled(detector, new Float32Array(imgW * imgH * 3), imgW, imgH, tile);
+		assert.equal(cells.length, 1);
+		assert.equal(cells[0].conf, 0.8);
+	});
+}
