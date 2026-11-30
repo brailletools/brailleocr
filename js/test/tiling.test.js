@@ -97,6 +97,27 @@ test('resolveOverlaps leaves genuinely distinct, non-overlapping cells untouched
 	assert.equal(result.length, cells.length);
 });
 
+test('resolveOverlaps fits the row grid along a tilted line', () => {
+	// The first grid test on a page tilted 8 degrees, with the quality neighbors far enough
+	// along the row that a horizontal band around the disputed pair misses all of them.
+	const t = (8 * Math.PI) / 180;
+	const at = (x, extra) => ({
+		cx: x * Math.cos(t) - 100 * Math.sin(t),
+		cy: x * Math.sin(t) + 100 * Math.cos(t),
+		w: 40,
+		h: 60,
+		...extra
+	});
+	const neighbors = [0, 50, 600, 650].map((x) => at(x, { conf: 0.5 }));
+	const wellFit = at(300, { conf: 0.3, id: 'wellFit' });
+	const offset = at(315, { conf: 0.9, id: 'offset' });
+
+	const result = resolveOverlaps([...neighbors, wellFit, offset]);
+
+	assert.equal(result.length, neighbors.length + 1);
+	assert.ok(result.includes(wellFit), 'the candidate on the tilted grid should win');
+});
+
 // ---- images smaller than the tile they are read at -------------------------------
 
 import { detectTiled } from '../src/tiling.js';

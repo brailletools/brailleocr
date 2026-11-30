@@ -11,6 +11,7 @@
 
 import { cropRgbHwc, scaleOntoCanvas } from './imageOps.js';
 import { nms, iou } from './nms.js';
+import { estimateSkew, levelPosition } from './lineLayout.js';
 
 // Shared with prepare_yolo_dataset.py (see dot_pattern_utils.py) — the
 // detector must be trained on tiles built the same way, or these two
@@ -117,34 +118,39 @@ export const SLOT_FIT_TOLERANCE_FRAC = 0.25;
  * @param {{cx:number,cy:number,w:number,h:number,conf:number}} a
  * @param {{cx:number,cy:number,w:number,h:number,conf:number}} b
  * @param {Array<{cx:number,cy:number,w:number,h:number,conf:number}>} others - every other cell, excluding a/b
+ * @param {number} angle - the page tilt (radians); rows and the grid are fitted along it
  * @returns {object|null} the winning candidate, or null if not confidently resolvable
  */
-function pickBetterGridFit(a, b, others) {
-	const midCy = (a.cy + b.cy) / 2;
+function pickBetterGridFit(a, b, others, angle) {
+	const levelA = levelPosition(a, angle);
+	const levelB = levelPosition(b, angle);
+	const midY = (levelA.y + levelB.y) / 2;
 	const rowTolerance = Math.max(a.h, b.h) * ROW_BAND_FRAC;
-	const row = others.filter((c) => Math.abs(c.cy - midCy) < rowTolerance);
-	const qualityRow = row.filter((c) => c.conf >= NEIGHBOR_QUALITY_CONF);
+	const qualityRow = others
+		.filter((c) => c.conf >= NEIGHBOR_QUALITY_CONF)
+		.map((c) => levelPosition(c, angle))
+		.filter((p) => Math.abs(p.y - midY) < rowTolerance);
 
 	if (qualityRow.length === 0) {
 		return a.conf >= b.conf ? a : b;
 	}
 
-	const sortedRow = [...qualityRow].sort((p, q) => p.cx - q.cx);
-	const rowY = median(sortedRow.map((c) => c.cy));
+	const sortedRow = qualityRow.sort((p, q) => p.x - q.x);
+	const rowY = median(sortedRow.map((p) => p.y));
 
 	// Row-wide typical spacing, from every consecutive quality neighbor across
 	// the whole row — doubles as the fixed slope for the grid line below.
 	const allGaps = [];
-	for (let k = 1; k < sortedRow.length; k++) allGaps.push(sortedRow[k].cx - sortedRow[k - 1].cx);
+	for (let k = 1; k < sortedRow.length; k++) allGaps.push(sortedRow[k].x - sortedRow[k - 1].x);
 	const typicalGap = allGaps.length ? median(allGaps) : Math.max(a.w, b.w) * 1.7;
 
 	// Robust local grid line: fixed slope = typicalGap, median-of-residuals
 	// intercept across every quality neighbor in the row (anchored at the
 	// leftmost one arbitrarily — any reference point gives the same line).
-	const reference = sortedRow[0].cx;
-	const intercepts = sortedRow.map((c) => {
-		const rank = Math.round((c.cx - reference) / typicalGap);
-		return c.cx - typicalGap * rank;
+	const reference = sortedRow[0].x;
+	const intercepts = sortedRow.map((p) => {
+		const rank = Math.round((p.x - reference) / typicalGap);
+		return p.x - typicalGap * rank;
 	});
 	const intercept = median(intercepts);
 
@@ -154,8 +160,8 @@ function pickBetterGridFit(a, b, others) {
 	};
 
 	const tolerance = typicalGap * SLOT_FIT_TOLERANCE_FRAC;
-	const residualA = residual(a.cx);
-	const residualB = residual(b.cx);
+	const residualA = residual(levelA.x);
+	const residualB = residual(levelB.x);
 	const fitsA = residualA <= tolerance;
 	const fitsB = residualB <= tolerance;
 
@@ -165,8 +171,8 @@ function pickBetterGridFit(a, b, others) {
 
 	// Both land on a grid slot (e.g. one is a clean duplicate of the other) —
 	// prefer the tighter fit, then whichever is closer to the row's y-baseline.
-	const scoreA = residualA + Math.abs(a.cy - rowY);
-	const scoreB = residualB + Math.abs(b.cy - rowY);
+	const scoreA = residualA + Math.abs(levelA.y - rowY);
+	const scoreB = residualB + Math.abs(levelB.y - rowY);
 	return scoreA <= scoreB ? a : b;
 }
 
@@ -196,6 +202,11 @@ export function resolveOverlaps(cells, iouThreshold = RESIDUAL_OVERLAP_IOU) {
 		return ix < iy ? `${ix}-${iy}` : `${iy}-${ix}`;
 	};
 	const unresolvable = new Set();
+	// The page tilt, from the cells nothing overlaps: the direction between two boxes on one
+	// cell says nothing about the direction of the lines.
+	const angle = estimateSkew(
+		cells.filter((c) => cells.every((o) => o === c || iou(c, o) <= iouThreshold))
+	);
 
 	for (;;) {
 		let bestPair = null;
@@ -216,7 +227,7 @@ export function resolveOverlaps(cells, iouThreshold = RESIDUAL_OVERLAP_IOU) {
 		const a = kept[i];
 		const b = kept[j];
 		const others = kept.filter((_, idx) => idx !== i && idx !== j);
-		const winner = pickBetterGridFit(a, b, others);
+		const winner = pickBetterGridFit(a, b, others, angle);
 		if (winner === null) {
 			unresolvable.add(pairKey(a, b));
 			continue;
