@@ -179,66 +179,56 @@ function pickBetterGridFit(a, b, others, angle) {
 }
 
 /**
+ * Every pair of cells overlapping by more than iouThreshold, highest overlap first and
+ * equal ones in index order. Sweeps from left to right, so that only boxes sharing some
+ * width are compared.
+ * @returns {Array<{overlap:number, i:number, j:number}>} with i < j, indices into cells
+ */
+function overlappingPairs(cells, iouThreshold) {
+	const left = cells.map((c) => c.cx - c.w / 2);
+	const order = cells.map((_, k) => k).sort((a, b) => left[a] - left[b]);
+	const pairs = [];
+	for (let k = 0; k < order.length; k++) {
+		const first = order[k];
+		const right = cells[first].cx + cells[first].w / 2;
+		// every box after one starting past `right` starts further right still
+		for (let m = k + 1; m < order.length && left[order[m]] < right; m++) {
+			const i = Math.min(first, order[m]);
+			const j = Math.max(first, order[m]);
+			const overlap = iou(cells[i], cells[j]);
+			if (overlap > iouThreshold) pairs.push({ overlap, i, j });
+		}
+	}
+	return pairs.sort((p, q) => q.overlap - p.overlap || p.i - q.i || p.j - q.j);
+}
+
+/**
  * Resolves residual overlapping-candidate pairs that survive nms()'s
  * IoU-based dedup (see RESIDUAL_OVERLAP_IOU) by grid-fit rather than
- * confidence alone — see pickBetterGridFit(). Repeatedly finds the
- * highest-IoU pair still above the threshold and drops the worse-fitting
- * one, until none remain. When pickBetterGridFit() can't confidently resolve
- * a pair (returns null — the local grid context itself is unreliable, most
- * often because a missing/undetected cell sits nearby too), that pair is left
- * as-is rather than merged by a guess, and the search moves on to the next
- * pair. Expected to run zero or a handful of times per page, not a hot loop
- * — pairs like this are rare.
+ * confidence alone — see pickBetterGridFit(). Takes the pairs still above the
+ * threshold from the highest IoU down and drops the worse-fitting box of each.
+ * When pickBetterGridFit() can't confidently resolve a pair (returns null —
+ * the local grid context itself is unreliable, most often because a
+ * missing/undetected cell sits nearby too), that pair is left as-is rather
+ * than merged by a guess.
  */
 export function resolveOverlaps(cells, iouThreshold = RESIDUAL_OVERLAP_IOU) {
-	const kept = [...cells];
-	const ids = new WeakMap();
-	let nextId = 0;
-	const idOf = (c) => {
-		if (!ids.has(c)) ids.set(c, nextId++);
-		return ids.get(c);
-	};
-	const pairKey = (x, y) => {
-		const ix = idOf(x);
-		const iy = idOf(y);
-		return ix < iy ? `${ix}-${iy}` : `${iy}-${ix}`;
-	};
-	const unresolvable = new Set();
-	const clear = cells.filter((c) => cells.every((o) => o === c || iou(c, o) <= iouThreshold));
-	if (clear.length === cells.length) return kept;
+	const pairs = overlappingPairs(cells, iouThreshold);
+	if (pairs.length === 0) return [...cells];
 	// The page tilt, from the cells nothing overlaps: the direction between two boxes on one
 	// cell says nothing about the direction of the lines.
-	const angle = estimateSkew(clear);
+	const overlapped = new Set(pairs.flatMap(({ i, j }) => [i, j]));
+	const angle = estimateSkew(cells.filter((_, k) => !overlapped.has(k)));
 
-	for (;;) {
-		let bestPair = null;
-		let bestIou = iouThreshold;
-		for (let i = 0; i < kept.length; i++) {
-			for (let j = i + 1; j < kept.length; j++) {
-				if (unresolvable.has(pairKey(kept[i], kept[j]))) continue;
-				const v = iou(kept[i], kept[j]);
-				if (v > bestIou) {
-					bestIou = v;
-					bestPair = [i, j];
-				}
-			}
-		}
-		if (!bestPair) break;
-
-		const [i, j] = bestPair;
-		const a = kept[i];
-		const b = kept[j];
-		const others = kept.filter((_, idx) => idx !== i && idx !== j);
-		const winner = pickBetterGridFit(a, b, others, angle);
-		if (winner === null) {
-			unresolvable.add(pairKey(a, b));
-			continue;
-		}
-		const loserIdx = winner === a ? j : i;
-		kept.splice(loserIdx, 1);
+	const dropped = new Set();
+	for (const { i, j } of pairs) {
+		if (dropped.has(i) || dropped.has(j)) continue;
+		const others = cells.filter((_, k) => k !== i && k !== j && !dropped.has(k));
+		const winner = pickBetterGridFit(cells[i], cells[j], others, angle);
+		if (winner !== null) dropped.add(winner === cells[i] ? j : i);
 	}
 
-	return kept;
+	return cells.filter((_, k) => !dropped.has(k));
 }
 
 /**

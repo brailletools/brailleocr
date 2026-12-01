@@ -18,6 +18,7 @@ Detection goes through a temporary JPEG, exactly as the original did, so the JS 
 fixtures stay comparable. (A JPEG round trip loses about 1% of detections compared with
 passing pixels directly; RESEARCH.md Experiments 2 and 3.)
 """
+import itertools
 import math
 import os
 import statistics
@@ -160,12 +161,29 @@ def _pick_better_grid_fit(a, b, others, angle):
     return a if res_a + abs(ay - row_y) <= res_b + abs(by - row_y) else b
 
 
+def _overlapping_pairs(cells, iou_threshold):
+    """(iou, i, j), i < j, for each pair overlapping by more than iou_threshold: highest
+    first, equal ones in index order. Sweeps from left to right, so that only boxes sharing
+    some width are compared. Mirrors js/src/tiling.js overlappingPairs()."""
+    left = [c['cx'] - c['w'] / 2 for c in cells]
+    order = sorted(range(len(cells)), key=left.__getitem__)
+    pairs = []
+    for k, first in enumerate(order):
+        right = cells[first]['cx'] + cells[first]['w'] / 2
+        for second in itertools.islice(order, k + 1, None):
+            if left[second] >= right:
+                break                       # every later box starts further right still
+            i, j = sorted((first, second))
+            overlap = _cell_iou(cells[i], cells[j])
+            if overlap > iou_threshold:
+                pairs.append((overlap, i, j))
+    return sorted(pairs, key=lambda p: (-p[0], p[1], p[2]))
+
+
 def resolve_overlaps(cells, iou_threshold=RESIDUAL_OVERLAP_IOU):
     """Drop one box of each residual overlapping pair, most overlapping first, by row-grid
     fit. Mirrors js/src/tiling.js resolveOverlaps()."""
-    pairs = [(_cell_iou(a, b), i, j) for i, a in enumerate(cells)
-             for j, b in enumerate(cells[i + 1:], i + 1)]
-    pairs = sorted((p for p in pairs if p[0] > iou_threshold), key=lambda p: -p[0])
+    pairs = _overlapping_pairs(cells, iou_threshold)
     if not pairs:
         return list(cells)
     overlapped = {k for _, i, j in pairs for k in (i, j)}
