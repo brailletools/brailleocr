@@ -97,6 +97,27 @@ test('resolveOverlaps leaves genuinely distinct, non-overlapping cells untouched
 	assert.equal(result.length, cells.length);
 });
 
+test('resolveOverlaps fits the row grid along a tilted line', () => {
+	// The first grid test on a page tilted 8 degrees, with the quality neighbors far enough
+	// along the row that a horizontal band around the disputed pair misses all of them.
+	const t = (8 * Math.PI) / 180;
+	const at = (x, extra) => ({
+		cx: x * Math.cos(t) - 100 * Math.sin(t),
+		cy: x * Math.sin(t) + 100 * Math.cos(t),
+		w: 40,
+		h: 60,
+		...extra
+	});
+	const neighbors = [0, 50, 600, 650].map((x) => at(x, { conf: 0.5 }));
+	const wellFit = at(300, { conf: 0.3, id: 'wellFit' });
+	const offset = at(315, { conf: 0.9, id: 'offset' });
+
+	const result = resolveOverlaps([...neighbors, wellFit, offset]);
+
+	assert.equal(result.length, neighbors.length + 1);
+	assert.ok(result.includes(wellFit), 'the candidate on the tilted grid should win');
+});
+
 // ---- images smaller than the tile they are read at -------------------------------
 
 import { detectTiled } from '../src/tiling.js';
@@ -170,3 +191,24 @@ test('the tile size follows the box width the detector was trained to see', asyn
 	assert.deepEqual(await run({}), [640, 1280]); // default 30 px
 	assert.deepEqual(await run({ targetCellPx: 20 }), [640, 1920]);
 });
+
+for (const [name, imgW, imgH, tile] of [
+	['an image that fills its tile', 600, 400, 600],
+	['an image smaller than its tile', 300, 200, 640]
+]) {
+	test(`residual overlapping detections are resolved on ${name}`, async () => {
+		// Two boxes on one cell with IoU about 0.23: under the detector's NMS threshold,
+		// over RESIDUAL_OVERLAP_IOU.
+		const detector = {
+			async detect() {
+				return [
+					{ cx: 100, cy: 100, w: 40, h: 60, conf: 0.8 },
+					{ cx: 125, cy: 100, w: 40, h: 60, conf: 0.3 }
+				];
+			}
+		};
+		const cells = await detectTiled(detector, new Float32Array(imgW * imgH * 3), imgW, imgH, tile);
+		assert.equal(cells.length, 1);
+		assert.equal(cells[0].conf, 0.8);
+	});
+}

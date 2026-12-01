@@ -71,12 +71,25 @@ export function estimateSkew(cells) {
 	return angles.length ? median(angles) : 0;
 }
 
+/**
+ * A cell's position in the frame turned by the page tilt `angle` (radians): x runs along
+ * the lines and y across them.
+ * @param {{cx: number, cy: number}} cell
+ * @param {number} angle - from estimateSkew()
+ */
+export function levelPosition({ cx, cy }, angle) {
+	const cos = Math.cos(angle);
+	const sin = Math.sin(angle);
+	return { x: cx * cos + cy * sin, y: cy * cos - cx * sin };
+}
+
 /** Predicted y at x for a line of {x, y} points, following its local slope. */
 function predictY(line, cx, cellW) {
 	const recent = line.slice(-SLOPE_WINDOW);
 	const meanX = recent.reduce((sum, p) => sum + p.x, 0) / recent.length;
 	const meanY = recent.reduce((sum, p) => sum + p.y, 0) / recent.length;
-	let slope = 0;
+	// null: the run is too short to estimate a slope from. Zero is an estimate (a level line).
+	let slope = null;
 	if (recent[recent.length - 1].x - recent[0].x >= MIN_SLOPE_SPAN_CELLS * cellW) {
 		let num = 0;
 		let den = 0;
@@ -89,7 +102,7 @@ function predictY(line, cx, cellW) {
 	const last = line[line.length - 1];
 	// Anchor on the recent cells' mean rather than the last cell alone, so one
 	// badly placed box doesn't pull the rest of the line off course.
-	return slope ? meanY + slope * (cx - meanX) : last.y;
+	return slope === null ? last.y : meanY + slope * (cx - meanX);
 }
 
 /**
@@ -98,20 +111,14 @@ function predictY(line, cx, cellW) {
  * position it is closest to, so a line can bend gradually (perspective, curl).
  * Mirrors pipeline.py's group_into_lines().
  * @param {Array<Cell>} cells
+ * @param {number} [angle] - the page tilt, if already estimated
  * @returns {Array<Array<Cell>>} lines from top to bottom, cells left to right
  */
-export function groupIntoLines(cells) {
+export function groupIntoLines(cells, angle = estimateSkew(cells)) {
 	if (cells.length === 0) return [];
 
-	const angle = estimateSkew(cells);
-	const cos = Math.cos(angle);
-	const sin = Math.sin(angle);
 	// Positions in the de-tilted frame, each remembering the cell it came from.
-	const level = cells.map((cell) => ({
-		cell,
-		x: cell.cx * cos + cell.cy * sin,
-		y: cell.cy * cos - cell.cx * sin
-	}));
+	const level = cells.map((cell) => ({ cell, ...levelPosition(cell, angle) }));
 
 	const thresh = median(cells.map((c) => c.h)) * LINE_BAND_FRAC;
 	const cellW = median(cells.map((c) => c.w));
@@ -138,8 +145,15 @@ export function groupIntoLines(cells) {
 	return lines.sort((a, b) => startY(a) - startY(b)).map((line) => line.map((p) => p.cell));
 }
 
-function consecutiveGaps(sortedLine) {
-	return sortedLine.slice(1).map((c, i) => c.cx - sortedLine[i].cx);
+/** A line's cells in reading order, with their positions along a line tilted by `angle`. */
+function alongLine(cells, angle) {
+	return cells
+		.map((cell) => ({ cell, x: levelPosition(cell, angle).x }))
+		.sort((a, b) => a.x - b.x);
+}
+
+function consecutiveGaps(points) {
+	return points.slice(1).map((p, i) => p.x - points[i].x);
 }
 
 // Word spaces and missed cells make some gaps two or more pitches wide, so the
@@ -160,10 +174,11 @@ const MAX_BLANK_CELLS = 5;
  * word. Falls back to a multiple of cell width when no two cells share a line.
  * @param {Array<Array<Cell>>} lines
  * @param {number} avgCellW
+ * @param {number} [angle] - the page tilt; gaps are measured along it
  */
-export function estimatePitch(lines, avgCellW) {
+export function estimatePitch(lines, avgCellW, angle = 0) {
 	const gaps = lines
-		.flatMap((line) => consecutiveGaps([...line].sort((a, b) => a.cx - b.cx)))
+		.flatMap((line) => consecutiveGaps(alongLine(line, angle)))
 		// Two boxes closer than one cell width are the same cell drawn twice, not two cells.
 		// Left in, they drag the lower quartile toward zero and every real gap then looks like
 		// hundreds of blank cells (BrailleBench: one image produced 13,716 of them).
@@ -180,13 +195,15 @@ export function estimatePitch(lines, avgCellW) {
  * Mirrors pipeline.py's insert_spaces().
  * @param {Array<Cell>} lineCells
  * @param {number} pagePitch - from estimatePitch()
+ * @param {number} [angle] - the page tilt; gaps are measured along it
  * @returns {Array<Cell|SpaceMarker>}
  */
-export function insertSpaces(lineCells, pagePitch) {
-	const line = [...lineCells].sort((a, b) => a.cx - b.cx);
+export function insertSpaces(lineCells, pagePitch, angle = 0) {
+	const points = alongLine(lineCells, angle);
+	const line = points.map((p) => p.cell);
 	if (line.length <= 1) return line;
 
-	const gaps = consecutiveGaps(line);
+	const gaps = consecutiveGaps(points);
 	// Never trust a pitch below one cell width (see estimatePitch).
 	const cellW = median(line.map((c) => c.w));
 	let pitch = Math.max(pagePitch, MIN_PITCH_OVER_CELL_W * cellW);
@@ -199,7 +216,7 @@ export function insertSpaces(lineCells, pagePitch) {
 
 	const result = [line[0]];
 	for (let i = 1; i < line.length; i++) {
-		const gap = line[i].cx - line[i - 1].cx;
+		const gap = gaps[i - 1];
 		if (gap >= pitch * SPACE_GAP_PITCHES) {
 			const nSpaces = Math.min(MAX_BLANK_CELLS, Math.max(1, bankersRound(gap / pitch) - 1));
 			for (let s = 0; s < nSpaces; s++) {
@@ -220,9 +237,10 @@ export function insertSpaces(lineCells, pagePitch) {
  */
 export function layoutCellsIntoLines(cells) {
 	if (cells.length === 0) return [];
-	const lines = groupIntoLines(cells);
-	const pitch = estimatePitch(lines, median(cells.map((c) => c.w)));
-	return lines.map((line) => insertSpaces(line, pitch));
+	const angle = estimateSkew(cells);
+	const lines = groupIntoLines(cells, angle);
+	const pitch = estimatePitch(lines, median(cells.map((c) => c.w)), angle);
+	return lines.map((line) => insertSpaces(line, pitch, angle));
 }
 
 /**

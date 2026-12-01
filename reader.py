@@ -18,6 +18,8 @@ Detection goes through a temporary JPEG, exactly as the original did, so the JS 
 fixtures stay comparable. (A JPEG round trip loses about 1% of detections compared with
 passing pixels directly; RESEARCH.md Experiments 2 and 3.)
 """
+import itertools
+import math
 import os
 import statistics
 import tempfile
@@ -30,7 +32,11 @@ LOW_CONF = 0.05                  # collect everything above this
 HIGH_CONF = 0.30                 # reliable detections
 CONTAINER_MIN_CANDIDATES = 3     # fewer detections than this are probably noise
 NMS_IOU = 0.3                    # detector overlap threshold; same as js/src/detector.js
+MAX_DET = 2000                   # most cells per detector call; same as js/src/detector.js
 TILE_DEDUPE_IOU = 0.5            # merge threshold for cells seen in two overlapping tiles
+RESIDUAL_OVERLAP_IOU = 0.15      # boxes still overlapping more than this are resolved by
+ROW_BAND_FRAC = 0.55             # which one fits its row's grid; these three constants and
+SLOT_FIT_TOLERANCE_FRAC = 0.25   # the functions using them mirror js/src/tiling.js
 TILE_EDGE_MARGIN_FRAC = 0.05     # a cell touching the crop edge of a tile is only partly
                                  # seen (falsely narrow): drop it and rely on the
                                  # overlapping neighbour tile
@@ -101,6 +107,98 @@ def _dedupe_cells(cells, iou_threshold=TILE_DEDUPE_IOU):
     return kept
 
 
+def _estimate_skew(cells):
+    """The page's tilt in radians: the median direction from each cell to its nearest
+    neighbour on the right. Mirrors js/src/lineLayout.js estimateSkew()."""
+    angles = []
+    for c in cells:
+        offsets = [(o['cx'] - c['cx'], o['cy'] - c['cy']) for o in cells]
+        right = [(dx, dy) for dx, dy in offsets if dx > 0 and abs(dy) <= 0.5 * dx]
+        if right:
+            dx, dy = min(right, key=lambda d: d[0] ** 2 + d[1] ** 2)
+            angles.append(math.atan2(dy, dx))
+    return statistics.median(angles) if angles else 0.0
+
+
+def _pick_better_grid_fit(a, b, others, angle):
+    """Of two boxes on one cell, the one on its row's grid, fitted from the reliable cells
+    of that row. Returns None when neither is on it, so that both are kept. Mirrors
+    js/src/tiling.js pickBetterGridFit(), which explains the choices."""
+    def level(c):
+        """(along the lines, across them)."""
+        return (c['cx'] * math.cos(angle) + c['cy'] * math.sin(angle),
+                c['cy'] * math.cos(angle) - c['cx'] * math.sin(angle))
+
+    (ax, ay), (bx, by) = level(a), level(b)
+    tolerance_y = max(a['h'], b['h']) * ROW_BAND_FRAC
+    row = [level(c) for c in others if c['conf'] >= HIGH_CONF]
+    row = sorted((p for p in row if abs(p[1] - (ay + by) / 2) < tolerance_y),
+                 key=lambda p: p[0])
+    if not row:
+        return a if a['conf'] >= b['conf'] else b
+
+    row_y = statistics.median(y for _, y in row)
+    gaps = [q[0] - p[0] for p, q in zip(row, row[1:])]
+    gap = statistics.median(gaps) if gaps else max(a['w'], b['w']) * 1.7
+    if gap <= 0:                 # the row's cells are stacked: there is no grid to fit
+        return None
+
+    def slot(offset):
+        return math.floor(offset / gap + 0.5)   # JavaScript's Math.round
+
+    intercept = statistics.median(x - gap * slot(x - row[0][0]) for x, _ in row)
+
+    def residual(x):
+        return abs(x - (intercept + gap * slot(x - intercept)))
+
+    res_a, res_b = residual(ax), residual(bx)
+    fits_a = res_a <= gap * SLOT_FIT_TOLERANCE_FRAC
+    fits_b = res_b <= gap * SLOT_FIT_TOLERANCE_FRAC
+    if fits_a != fits_b:
+        return a if fits_a else b
+    if not fits_a:
+        return None
+    return a if res_a + abs(ay - row_y) <= res_b + abs(by - row_y) else b
+
+
+def _overlapping_pairs(cells, iou_threshold):
+    """(iou, i, j), i < j, for each pair overlapping by more than iou_threshold: highest
+    first, equal ones in index order. Sweeps from left to right, so that only boxes sharing
+    some width are compared. Mirrors js/src/tiling.js overlappingPairs()."""
+    left = [c['cx'] - c['w'] / 2 for c in cells]
+    order = sorted(range(len(cells)), key=left.__getitem__)
+    pairs = []
+    for k, first in enumerate(order):
+        right = cells[first]['cx'] + cells[first]['w'] / 2
+        for second in itertools.islice(order, k + 1, None):
+            if left[second] >= right:
+                break                       # every later box starts further right still
+            i, j = sorted((first, second))
+            overlap = _cell_iou(cells[i], cells[j])
+            if overlap > iou_threshold:
+                pairs.append((overlap, i, j))
+    return sorted(pairs, key=lambda p: (-p[0], p[1], p[2]))
+
+
+def resolve_overlaps(cells, iou_threshold=RESIDUAL_OVERLAP_IOU):
+    """Drop one box of each residual overlapping pair, most overlapping first, by row-grid
+    fit. Mirrors js/src/tiling.js resolveOverlaps()."""
+    pairs = _overlapping_pairs(cells, iou_threshold)
+    if not pairs:
+        return list(cells)
+    overlapped = {k for _, i, j in pairs for k in (i, j)}
+    angle = _estimate_skew([c for k, c in enumerate(cells) if k not in overlapped])
+    kept = dict(enumerate(cells))
+    for _, i, j in pairs:
+        if i not in kept or j not in kept:
+            continue
+        others = [c for k, c in kept.items() if k not in (i, j)]
+        winner = _pick_better_grid_fit(kept[i], kept[j], others, angle)
+        if winner is not None:
+            del kept[j if winner is kept[i] else i]
+    return list(kept.values())
+
+
 def _detect_small_image(img, model, max_det, native_tile_size):
     """An image smaller than the tile size it was asked to be read at. The detector's
     letterbox would blow it up to fill 640, so its cells would arrive far larger than the
@@ -124,12 +222,13 @@ def _detect_small_image(img, model, max_det, native_tile_size):
 
 def run_detection_tiled(img, model, max_det, native_tile_size):
     """Detect on overlapping native_tile_size tiles (a single call when the image fits
-    in one). See dot_pattern_utils for why the tile size is chosen the way it is."""
+    in one), then resolve boxes that still overlap. See dot_pattern_utils for why the tile
+    size is chosen the way it is."""
     boxes = make_tile_boxes(img.width, img.height, native_tile_size)
     if len(boxes) == 1:
         if native_tile_size > max(img.size):
-            return _detect_small_image(img, model, max_det, native_tile_size)
-        return run_detection(img, model, max_det)
+            return resolve_overlaps(_detect_small_image(img, model, max_det, native_tile_size))
+        return resolve_overlaps(run_detection(img, model, max_det))
 
     margin = native_tile_size * TILE_EDGE_MARGIN_FRAC
     all_cells = []
@@ -145,10 +244,10 @@ def run_detection_tiled(img, model, max_det, native_tile_size):
             c['cx'] += x0
             c['cy'] += y0
             all_cells.append(c)
-    return _dedupe_cells(all_cells)
+    return resolve_overlaps(_dedupe_cells(all_cells))
 
 
-def detect_scale_normalized(img, model, max_det=2000, target_cell_px=TARGET_CELL_PX):
+def detect_scale_normalized(img, model, max_det=MAX_DET, target_cell_px=TARGET_CELL_PX):
     """Tile at the default size, measure the median cell width, and re-tile at the size
     that lands cells at target_cell_px if that differs by more than 50%. Returns every
     detection at or above LOW_CONF (filter on `conf` as needed), or [] if there are too

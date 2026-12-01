@@ -11,6 +11,7 @@
 
 import { cropRgbHwc, scaleOntoCanvas } from './imageOps.js';
 import { nms, iou } from './nms.js';
+import { estimateSkew, levelPosition } from './lineLayout.js';
 
 // Shared with prepare_yolo_dataset.py (see dot_pattern_utils.py) — the
 // detector must be trained on tiles built the same way, or these two
@@ -117,34 +118,41 @@ export const SLOT_FIT_TOLERANCE_FRAC = 0.25;
  * @param {{cx:number,cy:number,w:number,h:number,conf:number}} a
  * @param {{cx:number,cy:number,w:number,h:number,conf:number}} b
  * @param {Array<{cx:number,cy:number,w:number,h:number,conf:number}>} others - every other cell, excluding a/b
+ * @param {number} angle - the page tilt (radians); rows and the grid are fitted along it
  * @returns {object|null} the winning candidate, or null if not confidently resolvable
  */
-function pickBetterGridFit(a, b, others) {
-	const midCy = (a.cy + b.cy) / 2;
+function pickBetterGridFit(a, b, others, angle) {
+	const levelA = levelPosition(a, angle);
+	const levelB = levelPosition(b, angle);
+	const midY = (levelA.y + levelB.y) / 2;
 	const rowTolerance = Math.max(a.h, b.h) * ROW_BAND_FRAC;
-	const row = others.filter((c) => Math.abs(c.cy - midCy) < rowTolerance);
-	const qualityRow = row.filter((c) => c.conf >= NEIGHBOR_QUALITY_CONF);
+	const qualityRow = others
+		.filter((c) => c.conf >= NEIGHBOR_QUALITY_CONF)
+		.map((c) => levelPosition(c, angle))
+		.filter((p) => Math.abs(p.y - midY) < rowTolerance);
 
 	if (qualityRow.length === 0) {
 		return a.conf >= b.conf ? a : b;
 	}
 
-	const sortedRow = [...qualityRow].sort((p, q) => p.cx - q.cx);
-	const rowY = median(sortedRow.map((c) => c.cy));
+	const sortedRow = qualityRow.sort((p, q) => p.x - q.x);
+	const rowY = median(sortedRow.map((p) => p.y));
 
 	// Row-wide typical spacing, from every consecutive quality neighbor across
 	// the whole row — doubles as the fixed slope for the grid line below.
 	const allGaps = [];
-	for (let k = 1; k < sortedRow.length; k++) allGaps.push(sortedRow[k].cx - sortedRow[k - 1].cx);
+	for (let k = 1; k < sortedRow.length; k++) allGaps.push(sortedRow[k].x - sortedRow[k - 1].x);
 	const typicalGap = allGaps.length ? median(allGaps) : Math.max(a.w, b.w) * 1.7;
+	// Most of the row sits at one x: there is no grid to fit.
+	if (typicalGap <= 0) return null;
 
 	// Robust local grid line: fixed slope = typicalGap, median-of-residuals
 	// intercept across every quality neighbor in the row (anchored at the
 	// leftmost one arbitrarily — any reference point gives the same line).
-	const reference = sortedRow[0].cx;
-	const intercepts = sortedRow.map((c) => {
-		const rank = Math.round((c.cx - reference) / typicalGap);
-		return c.cx - typicalGap * rank;
+	const reference = sortedRow[0].x;
+	const intercepts = sortedRow.map((p) => {
+		const rank = Math.round((p.x - reference) / typicalGap);
+		return p.x - typicalGap * rank;
 	});
 	const intercept = median(intercepts);
 
@@ -154,8 +162,8 @@ function pickBetterGridFit(a, b, others) {
 	};
 
 	const tolerance = typicalGap * SLOT_FIT_TOLERANCE_FRAC;
-	const residualA = residual(a.cx);
-	const residualB = residual(b.cx);
+	const residualA = residual(levelA.x);
+	const residualB = residual(levelB.x);
 	const fitsA = residualA <= tolerance;
 	const fitsB = residualB <= tolerance;
 
@@ -165,67 +173,62 @@ function pickBetterGridFit(a, b, others) {
 
 	// Both land on a grid slot (e.g. one is a clean duplicate of the other) —
 	// prefer the tighter fit, then whichever is closer to the row's y-baseline.
-	const scoreA = residualA + Math.abs(a.cy - rowY);
-	const scoreB = residualB + Math.abs(b.cy - rowY);
+	const scoreA = residualA + Math.abs(levelA.y - rowY);
+	const scoreB = residualB + Math.abs(levelB.y - rowY);
 	return scoreA <= scoreB ? a : b;
+}
+
+/**
+ * Every pair of cells overlapping by more than iouThreshold, highest overlap first and
+ * equal ones in index order. Sweeps from left to right, so that only boxes sharing some
+ * width are compared.
+ * @returns {Array<{overlap:number, i:number, j:number}>} with i < j, indices into cells
+ */
+function overlappingPairs(cells, iouThreshold) {
+	const left = cells.map((c) => c.cx - c.w / 2);
+	const order = cells.map((_, k) => k).sort((a, b) => left[a] - left[b]);
+	const pairs = [];
+	for (let k = 0; k < order.length; k++) {
+		const first = order[k];
+		const right = cells[first].cx + cells[first].w / 2;
+		// every box after one starting past `right` starts further right still
+		for (let m = k + 1; m < order.length && left[order[m]] < right; m++) {
+			const i = Math.min(first, order[m]);
+			const j = Math.max(first, order[m]);
+			const overlap = iou(cells[i], cells[j]);
+			if (overlap > iouThreshold) pairs.push({ overlap, i, j });
+		}
+	}
+	return pairs.sort((p, q) => q.overlap - p.overlap || p.i - q.i || p.j - q.j);
 }
 
 /**
  * Resolves residual overlapping-candidate pairs that survive nms()'s
  * IoU-based dedup (see RESIDUAL_OVERLAP_IOU) by grid-fit rather than
- * confidence alone — see pickBetterGridFit(). Repeatedly finds the
- * highest-IoU pair still above the threshold and drops the worse-fitting
- * one, until none remain. When pickBetterGridFit() can't confidently resolve
- * a pair (returns null — the local grid context itself is unreliable, most
- * often because a missing/undetected cell sits nearby too), that pair is left
- * as-is rather than merged by a guess, and the search moves on to the next
- * pair. Expected to run zero or a handful of times per page, not a hot loop
- * — pairs like this are rare.
+ * confidence alone — see pickBetterGridFit(). Takes the pairs still above the
+ * threshold from the highest IoU down and drops the worse-fitting box of each.
+ * When pickBetterGridFit() can't confidently resolve a pair (returns null —
+ * the local grid context itself is unreliable, most often because a
+ * missing/undetected cell sits nearby too), that pair is left as-is rather
+ * than merged by a guess.
  */
 export function resolveOverlaps(cells, iouThreshold = RESIDUAL_OVERLAP_IOU) {
-	const kept = [...cells];
-	const ids = new WeakMap();
-	let nextId = 0;
-	const idOf = (c) => {
-		if (!ids.has(c)) ids.set(c, nextId++);
-		return ids.get(c);
-	};
-	const pairKey = (x, y) => {
-		const ix = idOf(x);
-		const iy = idOf(y);
-		return ix < iy ? `${ix}-${iy}` : `${iy}-${ix}`;
-	};
-	const unresolvable = new Set();
+	const pairs = overlappingPairs(cells, iouThreshold);
+	if (pairs.length === 0) return [...cells];
+	// The page tilt, from the cells nothing overlaps: the direction between two boxes on one
+	// cell says nothing about the direction of the lines.
+	const overlapped = new Set(pairs.flatMap(({ i, j }) => [i, j]));
+	const angle = estimateSkew(cells.filter((_, k) => !overlapped.has(k)));
 
-	for (;;) {
-		let bestPair = null;
-		let bestIou = iouThreshold;
-		for (let i = 0; i < kept.length; i++) {
-			for (let j = i + 1; j < kept.length; j++) {
-				if (unresolvable.has(pairKey(kept[i], kept[j]))) continue;
-				const v = iou(kept[i], kept[j]);
-				if (v > bestIou) {
-					bestIou = v;
-					bestPair = [i, j];
-				}
-			}
-		}
-		if (!bestPair) break;
-
-		const [i, j] = bestPair;
-		const a = kept[i];
-		const b = kept[j];
-		const others = kept.filter((_, idx) => idx !== i && idx !== j);
-		const winner = pickBetterGridFit(a, b, others);
-		if (winner === null) {
-			unresolvable.add(pairKey(a, b));
-			continue;
-		}
-		const loserIdx = winner === a ? j : i;
-		kept.splice(loserIdx, 1);
+	const dropped = new Set();
+	for (const { i, j } of pairs) {
+		if (dropped.has(i) || dropped.has(j)) continue;
+		const others = cells.filter((_, k) => k !== i && k !== j && !dropped.has(k));
+		const winner = pickBetterGridFit(cells[i], cells[j], others, angle);
+		if (winner !== null) dropped.add(winner === cells[i] ? j : i);
 	}
 
-	return kept;
+	return cells.filter((_, k) => !dropped.has(k));
 }
 
 /**
@@ -256,7 +259,8 @@ async function detectSmallImage(detector, rgbHwc, imgW, imgH, nativeTileSize, op
  * full-image coordinates, then dedupes across tile-overlap zones by reusing
  * the same nms() this package already uses for within-tile NMS, just at a
  * different (looser) threshold — this is the same operation pipeline.py's
- * _dedupe_cells() performs, not a different algorithm. A final
+ * _dedupe_cells() performs, not a different algorithm. An image that fits in
+ * one tile needs none of that. In both cases a final
  * resolveOverlaps() pass (not from pipeline.py) then cleans up residual
  * near-duplicate pairs nms() didn't merge, by a robust multi-neighbor grid
  * fit rather than confidence alone or a single nearest neighbor — see
@@ -271,10 +275,13 @@ async function detectSmallImage(detector, rgbHwc, imgW, imgH, nativeTileSize, op
 export async function detectTiled(detector, rgbHwc, imgW, imgH, nativeTileSize, opts = {}) {
 	const boxes = makeTileBoxes(imgW, imgH, nativeTileSize);
 	if (boxes.length === 1) {
-		if (nativeTileSize > Math.max(imgW, imgH)) {
-			return detectSmallImage(detector, rgbHwc, imgW, imgH, nativeTileSize, opts);
-		}
-		return detector.detect(rgbHwc, imgW, imgH, opts);
+		// Nothing to merge between tiles, but the detector's own NMS leaves the same
+		// residual overlapping pairs on one tile as on many.
+		const cells =
+			nativeTileSize > Math.max(imgW, imgH)
+				? await detectSmallImage(detector, rgbHwc, imgW, imgH, nativeTileSize, opts)
+				: await detector.detect(rgbHwc, imgW, imgH, opts);
+		return resolveOverlaps(cells);
 	}
 
 	const margin = nativeTileSize * TILE_EDGE_MARGIN_FRAC;

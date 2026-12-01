@@ -1,4 +1,5 @@
 """reader.py: the pieces that are pure logic (no model weights needed)."""
+import math
 import os
 
 import PIL.Image
@@ -104,3 +105,42 @@ def test_an_image_that_fills_its_tile_is_passed_on_unscaled(monkeypatch):
     reader.run_detection_tiled(PIL.Image.new('RGB', (640, 300)), None, 10, TILE_SIZE)
     assert shown == [(640, 300)]
 
+
+
+@pytest.mark.parametrize('size, tile', [
+    ((640, 300), TILE_SIZE),        # fills one tile
+    ((300, 200), TILE_SIZE * 2),    # smaller than its tile
+    ((1000, 600), TILE_SIZE),       # two tiles, the pair seen in the first
+])
+def test_residual_overlapping_detections_are_resolved(monkeypatch, size, tile):
+    # IoU about 0.23: under the detector's and the tile merge's thresholds.
+    results = [[cell(100, 100, w=40, h=60, conf=0.8), cell(125, 100, w=40, h=60, conf=0.3)]]
+    monkeypatch.setattr(reader, 'run_detection', lambda *a: results.pop() if results else [])
+    found = reader.run_detection_tiled(PIL.Image.new('RGB', size), None, 10, tile)
+    assert [c['conf'] for c in found] == [0.8]
+
+
+@pytest.mark.parametrize('degrees', [0, 8])
+def test_the_cell_on_the_row_grid_beats_the_more_confident_one(degrees):
+    t = math.radians(degrees)
+
+    def at(x, conf):
+        return cell(x * math.cos(t) - 100 * math.sin(t), x * math.sin(t) + 100 * math.cos(t),
+                    w=40, h=60, conf=conf)
+
+    neighbours = [at(x, 0.5) for x in (0, 50, 600, 650)]
+    on_grid, off_grid = at(300, 0.3), at(315, 0.9)
+    kept = reader.resolve_overlaps([*neighbours, on_grid, off_grid])
+    assert len(kept) == 5 and on_grid in kept
+
+
+def test_an_overlapping_pair_off_the_row_grid_is_left_alone():
+    cells = [cell(x, 100, w=40, h=60, conf=0.5) for x in (0, 55, 260, 320)]
+    cells += [cell(150, 100, w=40, h=60, conf=0.9), cell(165, 100, w=40, h=60, conf=0.2)]
+    assert reader.resolve_overlaps(cells) == cells
+
+
+def test_a_row_of_stacked_cells_has_no_grid_to_choose_by():
+    stacked = [cell(0, y, w=40, h=60, conf=0.5) for y in (75, 130)]
+    pair = [cell(150, 100, w=40, h=60, conf=0.9), cell(165, 100, w=40, h=60, conf=0.2)]
+    assert reader.resolve_overlaps(stacked + pair) == stacked + pair

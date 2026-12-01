@@ -1,6 +1,12 @@
-export { CellDetector, NMS_IOU } from './detector.js';
+export { CellDetector, NMS_IOU, MAX_DET } from './detector.js';
 export { CellClassifier } from './classifier.js';
-export { letterbox, bilinearResize, hwcToChwNormalized, cropRgbHwc } from './imageOps.js';
+export {
+	letterbox,
+	bilinearResize,
+	antialiasedResize,
+	hwcToChwNormalized,
+	cropRgbHwc
+} from './imageOps.js';
 export { nms, iou } from './nms.js';
 export {
 	makeTileBoxes,

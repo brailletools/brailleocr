@@ -10,6 +10,12 @@ import { nms } from './nms.js';
 // value.
 export const NMS_IOU = 0.3;
 
+// Most cells one detector call may return. A tile of the first pass can hold far more than
+// the usual object-detection limit of 300 when cells are small, and anything over the limit
+// is dropped without notice, which also skews the cell size the second pass is tiled from.
+// reader.py uses the same value.
+export const MAX_DET = 2000;
+
 /**
  * Wraps the exported cell_detector.onnx (YOLOv8, single "cell" class,
  * exported with dynamic=True — see brailleocr/export_onnx.py for why that's
@@ -34,7 +40,7 @@ export class CellDetector {
 	 *   Boxes in original-image pixel coordinates.
 	 */
 	async detect(rgbHwc, srcW, srcH, opts = {}) {
-		const { confThreshold = 0.05, iouThreshold = NMS_IOU, maxDet = 300 } = opts;
+		const { confThreshold = 0.05, iouThreshold = NMS_IOU, maxDet = MAX_DET } = opts;
 
 		const lb = letterbox(rgbHwc, srcW, srcH, 640, 640);
 		const chw = hwcToChwNormalized(lb.data, lb.w, lb.h);

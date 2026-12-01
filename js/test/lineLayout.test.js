@@ -172,3 +172,36 @@ test('one stray far-away detection adds a bounded number of blanks', () => {
 	const blanks = layoutCellsIntoLines(cells)[0].filter((c) => c.isSpace).length;
 	assert.equal(blanks, 5);
 });
+
+test('a fitted slope of exactly zero anchors on the recent mean, like any other slope', () => {
+	// The first and last of five cells sit equally low, so the fitted slope is exactly 0 and
+	// the line's recent mean is y = 106.4. The sixth cell is near that mean but more than a
+	// line band from the last, badly placed, cell.
+	const cells = [116, 100, 100, 100, 116, 84].map((cy, i) => cell(i * 35, cy));
+	assert.equal(groupIntoLines(cells).length, 1);
+});
+
+test('layoutCellsIntoLines measures pitch and spaces along a tilted line', () => {
+	// Pitch 35, boxes 33 wide, tilted 22 degrees: neighbors are only 32.5 apart horizontally,
+	// less than a box width, so horizontal gaps lose every real pitch and the blank cell.
+	const t = (22 * Math.PI) / 180;
+	const cells = [];
+	for (let l = 0; l < 3; l++) {
+		for (const i of [0, 1, 2, 3, 5, 6, 7, 8]) {
+			const x = 100 + i * 35;
+			const y = 100 + l * 80;
+			cells.push({
+				...cell(x * Math.cos(t) - y * Math.sin(t), x * Math.sin(t) + y * Math.cos(t)),
+				w: 33
+			});
+		}
+	}
+	const lines = layoutCellsIntoLines(cells);
+	assert.equal(lines.length, 3);
+	for (const line of lines) {
+		assert.deepEqual(
+			line.map((c) => Boolean(c.isSpace)),
+			[false, false, false, false, true, false, false, false, false]
+		);
+	}
+});
