@@ -1,6 +1,6 @@
 [workspace]
 name = "brailleocr"
-version = "0.1.0"
+version = "0.3.2"
 description = "OCR pipeline for phone photos of embossed Braille pages"
 channels = ["conda-forge"]
 platforms = ["osx-arm64", "linux-64", "win-64"]

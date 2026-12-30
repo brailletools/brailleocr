@@ -1,0 +1,106 @@
+name: Release
+
+# Runs when a version tag is pushed (git tag vX.Y.Z && git push origin vX.Y.Z).
+# Checks that the tag is a sane release, publishes the JS package
+# (@brailletools/brailleocr-web, in js/) to npm, and creates a GitHub Release
+# with generated notes. See RELEASING.md.
+#
+# npm publishing uses trusted publishing (OIDC): no npm token is stored in this
+# repo. The package's npm settings must name this repo and this workflow file
+# (release.yml) as a trusted publisher, or the publish step fails.
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write # create the GitHub Release
+  id-token: write # npm trusted publishing
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # need main's history to check the tag is on it
+
+      # Trusted publishing needs npm 11.5.1 or later; Node 24 ships with it.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+
+      - name: Validate tag
+        run: |
+          set -euo pipefail
+          TAG="$GITHUB_REF_NAME"
+
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Tag '$TAG' is not vMAJOR.MINOR.PATCH (e.g. v0.3.2)."
+            exit 1
+          fi
+          VERSION="${TAG#v}"
+
+          # Every place the version is recorded must agree with the tag.
+          fail=0
+          v=$(node -p "require('./js/package.json').version")
+          if [ "$v" != "$VERSION" ]; then
+            echo "::error file=js/package.json::version is '$v', tag is '$TAG'."
+            fail=1
+          fi
+          v=$(sed -n 's/^version = "\(.*\)"/\1/p' pixi.toml | head -1)
+          if [ "$v" != "$VERSION" ]; then
+            echo "::error file=pixi.toml::version is '$v', tag is '$TAG'."
+            fail=1
+          fi
+          if [ "$fail" = 1 ]; then
+            echo "::error::Bump the version everywhere in a PR, merge it, then tag the merge commit."
+            exit 1
+          fi
+
+          git fetch origin main
+          # Dereference to the underlying commit so annotated tags (whose ref
+          # points at a tag object) are checked the same as lightweight ones.
+          TAG_COMMIT=$(git rev-parse "refs/tags/$TAG^{commit}")
+          if ! git merge-base --is-ancestor "$TAG_COMMIT" origin/main; then
+            echo "::error::Tag '$TAG' points at a commit that is not on main. Tag only merged commits."
+            exit 1
+          fi
+
+      # Tests that need the sibling `dataset` checkout (sample photos, models)
+      # skip themselves here, as they do in test.yml.
+      - name: Run JS tests
+        working-directory: js
+        run: |
+          npm ci
+          npm test
+
+      # npm runs the package's prepack/postpack scripts, which copy LICENSE.md
+      # in. A version that is already on npm is skipped, so re-running the
+      # workflow after a later step fails is safe.
+      - name: Publish to npm
+        working-directory: js
+        run: |
+          set -euo pipefail
+          npm --version
+          name=$(node -p "require('./package.json').name")
+          version=$(node -p "require('./package.json').version")
+          if npm view "$name@$version" version >/dev/null 2>&1; then
+            echo "$name@$version is already on npm; skipping."
+          else
+            npm publish
+          fi
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            echo "Release $GITHUB_REF_NAME already exists; skipping."
+            exit 0
+          fi
+          gh release create "$GITHUB_REF_NAME" \
+            --title "$GITHUB_REF_NAME" \
+            --generate-notes \
+            --verify-tag

@@ -1,20 +1,39 @@
 {
 	"name": "@brailletools/brailleocr-web",
-	"version": "0.1.0",
+	"version": "0.3.2",
 	"description": "Client-side (onnxruntime-web) Braille OCR: YOLOv8 cell detection + MobileNetV2 dot classification",
+	"keywords": ["braille", "ocr", "onnx", "onnxruntime-web", "accessibility"],
 	"type": "module",
 	"license": "BSD-3-Clause",
 	"exports": {
 		".": "./src/index.js"
 	},
 	"files": ["src", "README.md", "LICENSE.md"],
-	"scripts": {
-		"test": "node --test test/*.test.js"
+	"engines": {
+		"node": ">=18"
 	},
-	"dependencies": {
+	"scripts": {
+		"test": "node --test test/*.test.js",
+		"prepack": "node -e \"require('fs').copyFileSync('../LICENSE.md','LICENSE.md')\"",
+		"postpack": "node -e \"require('fs').rmSync('LICENSE.md',{force:true})\""
+	},
+	"peerDependencies": {
 		"onnxruntime-web": "^1.20.1"
 	},
 	"devDependencies": {
+		"onnxruntime-web": "^1.20.1",
 		"sharp": "^0.33.5"
+	},
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/brailletools/brailleocr.git",
+		"directory": "js"
+	},
+	"homepage": "https://github.com/brailletools/brailleocr/tree/main/js#readme",
+	"bugs": {
+		"url": "https://github.com/brailletools/brailleocr/issues"
+	},
+	"publishConfig": {
+		"access": "public"
 	}
 }
